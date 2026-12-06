@@ -12,6 +12,8 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.nifi.kafka.processors.ConsumeKafka;
 import org.apache.nifi.kafka.processors.PublishKafka;
+import org.apache.nifi.json.JsonRecordSetWriter;
+import org.apache.nifi.json.JsonTreeReader;
 import org.apache.nifi.kafka.service.Kafka3ConnectionService;
 import org.apache.nifi.reporting.InitializationException;
 import org.apache.nifi.util.MockFlowFile;
@@ -61,6 +63,42 @@ class KafkaFlowTest {
                 .extracting(ff -> new String(ff.toByteArray(), StandardCharsets.UTF_8))
                 .containsExactlyInAnyOrderElementsOf(messages);
         assertThat(consumed).allSatisfy(ff -> assertThat(ff.getAttribute("kafka.topic")).isEqualTo(topic));
+    }
+
+    @Test
+    void publishRecordsThenConsume() throws Exception {
+        final String topic = "records-" + UUID.randomUUID();
+        createTopic(topic);
+
+        final TestRunner publisher = TestRunners.newTestRunner(PublishKafka.class);
+        addConnectionService(publisher);
+        final JsonTreeReader reader = new JsonTreeReader();
+        publisher.addControllerService("json-reader", reader);
+        publisher.enableControllerService(reader);
+        final JsonRecordSetWriter writer = new JsonRecordSetWriter();
+        publisher.addControllerService("json-writer", writer);
+        publisher.enableControllerService(writer);
+
+        publisher.setProperty(PublishKafka.CONNECTION_SERVICE, CONNECTION_SERVICE_ID);
+        publisher.setProperty(PublishKafka.TOPIC_NAME, topic);
+        publisher.setProperty(PublishKafka.PUBLISH_STRATEGY, "USE_VALUE");
+        publisher.setProperty("Record Reader", "json-reader");
+        publisher.setProperty("Record Writer", "json-writer");
+
+        final String json = "[{\"id\":1,\"name\":\"alice\"},{\"id\":2,\"name\":\"bob\"},{\"id\":3,\"name\":\"carol\"}]";
+        publisher.enqueue(json.getBytes(StandardCharsets.UTF_8));
+        publisher.run();
+        publisher.assertAllFlowFilesTransferred(PublishKafka.REL_SUCCESS, 1);
+
+        // one Kafka message per record
+        final List<MockFlowFile> consumed = consume(topic, 3);
+        assertThat(consumed)
+                .hasSize(3)
+                .extracting(ff -> new String(ff.toByteArray(), StandardCharsets.UTF_8))
+                .allSatisfy(v -> assertThat(v).contains("\"id\"").contains("\"name\""))
+                .anySatisfy(v -> assertThat(v).contains("alice"))
+                .anySatisfy(v -> assertThat(v).contains("bob"))
+                .anySatisfy(v -> assertThat(v).contains("carol"));
     }
 
     @Test
