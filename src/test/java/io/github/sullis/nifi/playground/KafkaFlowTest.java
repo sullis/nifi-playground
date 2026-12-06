@@ -102,6 +102,47 @@ class KafkaFlowTest {
     }
 
     @Test
+    void consumeRecords() throws Exception {
+        final String topic = "consume-records-" + UUID.randomUUID();
+        createTopic(topic);
+        publish(topic, List.of(
+                "{\"id\":1,\"name\":\"alice\"}",
+                "{\"id\":2,\"name\":\"bob\"}",
+                "{\"id\":3,\"name\":\"carol\"}"));
+
+        final TestRunner consumer = newConsumer(topic);
+        final JsonTreeReader reader = new JsonTreeReader();
+        consumer.addControllerService("json-reader", reader);
+        consumer.enableControllerService(reader);
+        final JsonRecordSetWriter writer = new JsonRecordSetWriter();
+        consumer.addControllerService("json-writer", writer);
+        consumer.enableControllerService(writer);
+        consumer.setProperty("Processing Strategy", "RECORD");
+        consumer.setProperty("Record Reader", "json-reader");
+        consumer.setProperty("Record Writer", "json-writer");
+
+        final List<MockFlowFile> results = new ArrayList<>();
+        int recordCount = 0;
+        for (int i = 0; i < MAX_CONSUME_ATTEMPTS && recordCount < 3; i++) {
+            consumer.run(1, false, i == 0);
+            final List<MockFlowFile> batch = consumer.getFlowFilesForRelationship(ConsumeKafka.SUCCESS);
+            results.addAll(batch);
+            recordCount += batch.stream().mapToInt(ff -> Integer.parseInt(ff.getAttribute("record.count"))).sum();
+            consumer.clearTransferState();
+        }
+        consumer.run(1, true, false);
+
+        assertThat(recordCount).isEqualTo(3);
+        assertThat(results)
+                .extracting(ff -> new String(ff.toByteArray(), StandardCharsets.UTF_8))
+                .allSatisfy(v -> assertThat(v).startsWith("["))
+                .anySatisfy(v -> assertThat(v).contains("alice"))
+                .anySatisfy(v -> assertThat(v).contains("bob"))
+                .anySatisfy(v -> assertThat(v).contains("carol"));
+        assertThat(results).allSatisfy(ff -> assertThat(ff.getAttribute("kafka.topic")).isEqualTo(topic));
+    }
+
+    @Test
     void consumeFromEmptyTopicProducesNoFlowFiles() throws Exception {
         final String topic = "empty-" + UUID.randomUUID();
         createTopic(topic);
